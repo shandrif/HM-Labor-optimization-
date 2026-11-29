@@ -604,6 +604,14 @@ app.post("/actions", requireRole("admin", "manager"), async (c) => {
   const qty = Number(b.qty);
   if (!Number.isInteger(qty) || qty < 1 || qty > 100) return c.json({ error: "Number of staff must be 1–100" }, 400);
 
+  // Branch codes the action type needs must be present (non-empty strings); a missing one used to
+  // slip past the existence check below (filter(Boolean)) and fail at bind(undefined) with a 500.
+  const branchCode = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  if (!branchCode(b.to_branch) && type !== "promote") return c.json({ error: "To branch is required" }, 400);
+  if (!branchCode(b.from_branch) && type !== "hire") return c.json({ error: "From branch is required" }, 400);
+  b.to_branch = branchCode(b.to_branch);
+  b.from_branch = branchCode(b.from_branch);
+
   let fromBranch: string | null = null, fromRole: string | null = null, toBranch: string, toRole: string;
   if (type === "hire") {
     toBranch = b.to_branch; toRole = b.to_role;
