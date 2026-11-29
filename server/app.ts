@@ -479,20 +479,23 @@ app.post("/uploads", adminOnly, async (c) => {
     });
   }
 
-  const up = await db
-    .prepare(
-      "INSERT INTO headcount_uploads (period_label, file_key, file_name, employees, uploaded_by) VALUES (?, ?, ?, ?, ?) RETURNING id",
-    )
-    .bind(label, fileKey, file?.name ?? null, Number(payload.employees) || 0, c.get("user").id)
-    .first<{ id: number }>();
-  const uploadId = up!.id;
-
-  const stmts: D1PreparedStatement[] = [];
+  // The upload row goes in the same D1 batch (one transaction) as its headcount/staff rows, so a
+  // failed batch can't leave an empty upload behind that then shows as the latest headcount.
+  // Inside that transaction the new upload is the highest id (AUTOINCREMENT), so child rows
+  // reference it with UPLOAD_ID.
+  const UPLOAD_ID = "(SELECT MAX(id) FROM headcount_uploads)";
+  const stmts: D1PreparedStatement[] = [
+    db
+      .prepare(
+        "INSERT INTO headcount_uploads (period_label, file_key, file_name, employees, uploaded_by) VALUES (?, ?, ?, ?, ?) RETURNING id",
+      )
+      .bind(label, fileKey, file?.name ?? null, Number(payload.employees) || 0, c.get("user").id),
+  ];
   for (const [code, a] of agg) {
     stmts.push(
       db
-        .prepare("INSERT INTO headcount (upload_id, branch_code, sm, tl, ba, ca, cl, other) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-        .bind(uploadId, code, a.sm, a.tl, a.ba, a.ca, a.cl, a.other),
+        .prepare(`INSERT INTO headcount (upload_id, branch_code, sm, tl, ba, ca, cl, other) VALUES (${UPLOAD_ID}, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(code, a.sm, a.tl, a.ba, a.ca, a.cl, a.other),
     );
   }
   for (const [loc, code] of Object.entries(mappings)) {
@@ -516,7 +519,6 @@ app.post("/uploads", adminOnly, async (c) => {
     for (const e of chunk) {
       const role = (ROLES as readonly string[]).includes(e.role) ? e.role : "other";
       params.push(
-        uploadId,
         str(e.emp_no, 40),
         str(e.name, 200),
         str(e.title, 120),
@@ -531,13 +533,14 @@ app.post("/uploads", adminOnly, async (c) => {
       db
         .prepare(
           `INSERT OR IGNORE INTO employees (upload_id, emp_no, name, title, role, branch_code, location, joining_date, company) VALUES ${chunk
-            .map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?)")
+            .map(() => `(${UPLOAD_ID}, ?, ?, ?, ?, ?, ?, ?, ?)`)
             .join(", ")}`,
         )
         .bind(...params),
     );
   }
-  await db.batch(stmts);
+  const [up] = await db.batch<{ id: number }>(stmts);
+  const uploadId = up.results[0].id;
   await audit(db, c.get("user").id, "headcount_upload", { uploadId, label, branches: agg.size, staff: staff.length });
   return c.json({ ok: true, id: uploadId, branches: agg.size });
 });
@@ -603,6 +606,14 @@ app.post("/actions", requireRole("admin", "manager"), async (c) => {
   if (!ACTION_TYPES.includes(type)) return c.json({ error: "Invalid action type" }, 400);
   const qty = Number(b.qty);
   if (!Number.isInteger(qty) || qty < 1 || qty > 100) return c.json({ error: "Number of staff must be 1–100" }, 400);
+
+  // Branch codes the action type needs must be present (non-empty strings); a missing one used to
+  // slip past the existence check below (filter(Boolean)) and fail at bind(undefined) with a 500.
+  const branchCode = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  if (!branchCode(b.to_branch) && type !== "promote") return c.json({ error: "To branch is required" }, 400);
+  if (!branchCode(b.from_branch) && type !== "hire") return c.json({ error: "From branch is required" }, 400);
+  b.to_branch = branchCode(b.to_branch);
+  b.from_branch = branchCode(b.from_branch);
 
   let fromBranch: string | null = null, fromRole: string | null = null, toBranch: string, toRole: string;
   if (type === "hire") {
