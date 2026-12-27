@@ -7,6 +7,8 @@ import Approvals from "./pages/Approvals";
 import Uploads from "./pages/Uploads";
 import Users from "./pages/Users";
 import Actions from "./pages/Actions";
+import Plan from "./pages/Plan";
+import Insights from "./pages/Insights";
 import Account from "./pages/Account";
 import { DialogHost, Icon, initials, Toaster } from "./ui";
 import Backdrop from "./Backdrop";
@@ -107,6 +109,8 @@ function Shell({ user, route, onSignOut }: { user: User; route: string; onSignOu
 
   const nav = [
     { href: "/", label: "Dashboard", icon: "dashboard" },
+    { href: "/insights", label: "Insights", icon: "insights" },
+    { href: "/plan", label: "Plan", icon: "plan" },
     { href: "/actions", label: "Actions", icon: "actions", count: pending.actions },
     { href: "/approvals", label: isAdmin ? "Approvals" : "Requests", icon: "approvals", count: pending.optimum },
     { href: "/uploads", label: "Headcount", icon: "upload" },
@@ -117,6 +121,8 @@ function Shell({ user, route, onSignOut }: { user: User; route: string; onSignOu
   let page;
   if (route.startsWith("/branch/")) page = <BranchDetail code={decodeURIComponent(route.slice(8))} user={user} />;
   else if (route.startsWith("/actions")) page = <Actions user={user} />;
+  else if (route.startsWith("/plan")) page = <Plan user={user} />;
+  else if (route.startsWith("/insights")) page = <Insights user={user} />;
   else if (route.startsWith("/approvals")) page = <Approvals user={user} />;
   else if (route.startsWith("/uploads")) page = <Uploads user={user} />;
   else if (route.startsWith("/users") && isAdmin) page = <Users user={user} />;

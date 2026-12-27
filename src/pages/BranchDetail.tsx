@@ -95,7 +95,7 @@ export default function BranchDetail({ code, user }: { code: string; user: User 
               {b.name} <span className="code" style={{ verticalAlign: "middle", fontSize: 13 }}>{b.code}</span>
             </h1>
             <p>
-              Area manager <b>{b.area_manager ?? "—"}</b> · Ops <b>{b.ops_lead ?? "—"}</b>
+              Area manager <b>{b.area_manager ?? "—"}</b> · ROM <b>{b.ops_lead ?? "—"}</b>
             </p>
           </div>
           {isAdmin && !info && (
@@ -118,7 +118,7 @@ export default function BranchDetail({ code, user }: { code: string; user: User 
               ["region", "Region"],
               ["city", "City"],
               ["area_manager", "Area manager"],
-              ["ops_lead", "Ops lead"],
+              ["ops_lead", "Regional Ops Manager (ROM)"],
               ["working_hours", "Working hours"],
               ["ads", "ADS (avg daily sales)"],
               ["atc", "ATC (avg transactions/day)"],

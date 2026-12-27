@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, cachedApi, type User } from "../api";
+import { api, cachedApi, clearApiCache, type User } from "../api";
 import { fmt, ROLES, ROLE_SHORT, fmtWhen } from "../calc";
 import { dialog, Icon, PageSkeleton, toast } from "../ui";
+import LaborSheetImport from "./LaborSheetImport";
 import { codeFromLocation, parseHeadcountFile, suggestBranch, type Parsed } from "../headcountParser";
 
 type Branch = { code: string; name: string; city: string | null };
@@ -137,6 +138,15 @@ export default function Uploads({ user }: { user: User }) {
         </div>
       </div>
       {error && <div className="error">{error}</div>}
+
+      {isAdmin && (
+        <LaborSheetImport
+          onDone={() => {
+            clearApiCache();
+            load();
+          }}
+        />
+      )}
 
       {isAdmin && (
         <section className="card">

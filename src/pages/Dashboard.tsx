@@ -285,7 +285,7 @@ export default function Dashboard({ user }: { user: User }) {
             </div>
             <Select value={f.region} onChange={(v) => setF({ region: v })} label="All regions" options={opts("region")} />
             <Select value={f.am} onChange={(v) => setF({ am: v })} label="All area managers" options={opts("area_manager")} />
-            <Select value={f.ops} onChange={(v) => setF({ ops: v })} label="All ops leads" options={opts("ops_lead")} />
+            <Select value={f.ops} onChange={(v) => setF({ ops: v })} label="All ROMs" options={opts("ops_lead")} />
             <Select value={f.tier} onChange={(v) => setF({ tier: v })} label="All tiers" options={opts("size_tier")} />
             <Select value={f.type} onChange={(v) => setF({ type: v })} label="DT & NDT" options={opts("store_type")} />
             <select value={f.status} onChange={(e) => setF({ status: e.target.value })}>

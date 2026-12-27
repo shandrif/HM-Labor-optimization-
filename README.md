@@ -20,6 +20,21 @@ shows sales productivity per head.
 - **Actual headcount** comes from the latest weekly Headcount upload (Excel with a `Data` sheet, one row per employee).
 - **Optimum headcount** is entered manually. Managers request changes; only Admin approves.
 
+## Labor Working Sheet, Plan and Insights
+
+- **Import (Admin → Headcount → Labor working sheet):** upload the YR26 workbook. The `Work_Sheet` tab updates store
+  details, sales (ADS/ATC), budget, the optimum headcount (labor model, each change logged in the store's history) and
+  can save its actual headcount as the current snapshot. Columns are matched by header text; stores without an ID get a
+  temporary `NEW-…` code. Store order from the sheet is kept (the planner matches first-come, first-served).
+- **Plan** (`src/planner.ts`): a port of the workbook's `Plan_Calc` engine, verified value-for-value against it.
+  1) cashiers → baristas inside the store, 2) same-role transfers (same city, then same region), 3) promotions inside
+  the store (TL→SM, BA→TL, with CA→BA backfill chains), 4) a spare person transferred in and promoted on arrival (SM, then
+  TL), 5) hires; the rest is surplus. Runs on actual + approved actions; "Create actions" turns the plan into staffing
+  actions (approved for Admin, pending for managers).
+- **Insights:** the workbook's executive summary — sales/day, TC/day, APC, sales per employee (actual and optimum),
+  TC per employee (excl. cleaners) and the gap, by sales category (editable limits), region, ROM, area manager, city,
+  store type, size tier and working hours.
+
 ## Staffing actions
 
 Transfers, promotions/moves and hires (the "Actions" block of the YR26 sheet).

@@ -240,7 +240,7 @@ app.get("/dashboard", async (c) => {
        LEFT JOIN optimum o ON o.branch_code = b.code
        LEFT JOIN headcount h ON h.branch_code = b.code AND h.upload_id = ${LATEST}
        WHERE b.active = 1
-       ORDER BY b.region, b.code`,
+       ORDER BY COALESCE(b.sort_order, 100000), b.code`,
     ),
     db.prepare("SELECT id, type, from_branch, from_role, to_branch, to_role, qty FROM actions WHERE status = 'approved'"),
   ]);
@@ -647,6 +647,207 @@ app.post("/actions", requireRole("admin", "manager"), async (c) => {
     .first<{ id: number }>();
   await audit(db, user.id, "action_create", { id: row?.id, type, fromBranch, toBranch, fromRole, toRole, qty });
   return c.json({ ok: true, id: row?.id, approved: isAdmin });
+});
+
+// Create many actions at once (e.g. from the auto plan). Admin: approved; manager: pending.
+app.post("/actions/bulk", requireRole("admin", "manager"), async (c) => {
+  const db = c.env.DB;
+  const b = await body<{ actions: any[]; reason?: string }>(c);
+  const user = c.get("user");
+  const isAdmin = user.role === "admin";
+  const list = Array.isArray(b.actions) ? b.actions : [];
+  if (!list.length) return c.json({ error: "No actions to create" }, 400);
+  if (list.length > 1000) return c.json({ error: "Too many actions in one request" }, 400);
+  const reason = String(b.reason ?? "").trim().slice(0, 1000);
+  if (!isAdmin && !reason) return c.json({ error: "Please give a reason" }, 400);
+  const { results: codeRows } = await db.prepare("SELECT code FROM branches").all<{ code: string }>();
+  const valid = new Set(codeRows.map((r) => r.code));
+  const rows: unknown[][] = [];
+  for (const [i, a] of list.entries()) {
+    const type = a?.type;
+    const qty = Number(a?.qty);
+    if (!ACTION_TYPES.includes(type)) return c.json({ error: `Row ${i + 1}: invalid type` }, 400);
+    if (!Number.isInteger(qty) || qty < 1 || qty > 100) return c.json({ error: `Row ${i + 1}: number of staff must be 1–100` }, 400);
+    const fromBranch = type === "hire" ? null : a.from_branch;
+    const fromRole = type === "hire" ? null : a.from_role;
+    const toBranch = type === "promote" ? a.to_branch || a.from_branch : a.to_branch;
+    const toRole = type === "transfer" ? a.from_role : a.to_role;
+    if (!isRole(toRole) || (fromRole !== null && !isRole(fromRole))) return c.json({ error: `Row ${i + 1}: invalid role` }, 400);
+    if (!valid.has(toBranch) || (fromBranch !== null && !valid.has(fromBranch))) return c.json({ error: `Row ${i + 1}: unknown branch` }, 400);
+    if (type === "transfer" && fromBranch === toBranch) return c.json({ error: `Row ${i + 1}: same branch` }, 400);
+    if (type === "promote" && fromRole === toRole && fromBranch === toBranch) return c.json({ error: `Row ${i + 1}: nothing changes` }, 400);
+    rows.push([type, fromBranch, fromRole, toBranch, toRole, qty, reason || null, isAdmin ? "approved" : "pending", user.id, isAdmin ? user.id : null]);
+  }
+  const COLS = 10, PER = Math.floor(100 / COLS);
+  const stmts: D1PreparedStatement[] = [];
+  for (let i = 0; i < rows.length; i += PER) {
+    const chunk = rows.slice(i, i + PER);
+    stmts.push(
+      db
+        .prepare(
+          `INSERT INTO actions (type, from_branch, from_role, to_branch, to_role, qty, reason, status, requested_by, reviewed_by, reviewed_at)
+           VALUES ${chunk.map(() => `(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${isAdmin ? "datetime('now')" : "NULL"})`).join(", ")}`,
+        )
+        .bind(...chunk.flat()),
+    );
+  }
+  await db.batch(stmts);
+  await audit(db, user.id, "action_bulk_create", { count: rows.length });
+  return c.json({ ok: true, created: rows.length, approved: isAdmin });
+});
+
+// ---------- settings ----------
+app.get("/settings", async (c) => {
+  const { results } = await c.env.DB.prepare("SELECT key, value FROM settings").all<{ key: string; value: string }>();
+  const out: Record<string, unknown> = {};
+  for (const r of results) {
+    try {
+      out[r.key] = JSON.parse(r.value);
+    } catch {
+      /* ignore malformed */
+    }
+  }
+  return c.json({ settings: out });
+});
+
+app.put("/settings/sales_bands", adminOnly, async (c) => {
+  const b = await body<{ bands: unknown }>(c);
+  const bands = Array.isArray(b.bands) ? b.bands.map(Number) : [];
+  if (bands.length !== 4 || bands.some((x) => !Number.isFinite(x) || x <= 0) || bands.some((x, i) => i > 0 && x >= bands[i - 1]))
+    return c.json({ error: "Give four limits from highest to lowest, e.g. 25000, 20000, 15000, 10000" }, 400);
+  await c.env.DB.prepare(
+    `INSERT INTO settings (key, value, updated_by, updated_at) VALUES ('sales_bands', ?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+  )
+    .bind(JSON.stringify(bands), c.get("user").id)
+    .run();
+  await audit(c.env.DB, c.get("user").id, "settings_sales_bands", { bands });
+  return c.json({ ok: true, bands });
+});
+
+// ---------- Labor Working Sheet import (admin) ----------
+// Updates store master data and sales, the optimum (labor model) and, optionally,
+// saves the sheet's actual headcount as a new headcount snapshot.
+type SheetStore = {
+  code: string; name: string; region: string | null; city: string | null; area_manager: string | null; rom: string | null;
+  working_hours: number | null; ads: number; atc: number; size_tier: string | null; floors: number | null; toilets: number | null;
+  store_type: string | null; budget: number[]; actual: number[]; optimum: number[]; sort_order: number;
+};
+
+app.post("/labor-sheet", adminOnly, async (c) => {
+  const db = c.env.DB;
+  const user = c.get("user");
+  const form = await c.req.formData();
+  const file = form.get("file") as File | null;
+  let p: { stores: SheetStore[]; update_optimum: boolean; save_actual: boolean; period_label: string };
+  try {
+    p = JSON.parse(String(form.get("payload")));
+  } catch {
+    return c.json({ error: "Invalid import payload" }, 400);
+  }
+  const stores = Array.isArray(p.stores) ? p.stores : [];
+  if (!stores.length || stores.length > 1000) return c.json({ error: "The sheet has no stores to import" }, 400);
+  const str = (v: unknown, n: number) => (v == null || v === "" ? null : String(v).replace(/\s+/g, " ").trim().slice(0, n));
+  const num = (v: unknown) => (v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+  const cnt = (v: unknown) => Math.max(0, Math.min(500, Math.round(Number(v) || 0)));
+  const vec = (a: unknown) => (Array.isArray(a) && a.length === 5 ? a.map(cnt) : null);
+  const seen = new Set<string>();
+  const clean = [];
+  for (const [i, s] of stores.entries()) {
+    const code = str(s.code, 40);
+    if (!code || !/^[\w .,()-]+$/.test(code)) return c.json({ error: `Row ${i + 1}: missing or invalid branch ID` }, 400);
+    if (seen.has(code)) return c.json({ error: `Branch ID ${code} appears twice` }, 400);
+    seen.add(code);
+    const budget = vec(s.budget), actual = vec(s.actual), optimum = vec(s.optimum);
+    if (!budget || !actual || !optimum) return c.json({ error: `Row ${i + 1}: headcount columns are incomplete` }, 400);
+    clean.push({ ...s, code, name: str(s.name, 200) || code, budget, actual, optimum });
+  }
+  const label = String(p.period_label ?? "").trim().slice(0, 200);
+  if (p.save_actual && !label) return c.json({ error: "Give the headcount period a label" }, 400);
+
+  const { results: prevOpt } = await db.prepare("SELECT * FROM optimum").all<any>();
+  const prev = new Map(prevOpt.map((o) => [o.branch_code, o]));
+  const stmts: D1PreparedStatement[] = [];
+  const chunked = (rows: unknown[][], cols: number, sql: (values: string) => string) => {
+    const per = Math.floor(100 / cols);
+    for (let i = 0; i < rows.length; i += per) {
+      const chunk = rows.slice(i, i + per);
+      stmts.push(db.prepare(sql(chunk.map(() => `(${new Array(cols).fill("?").join(", ")})`).join(", "))).bind(...chunk.flat()));
+    }
+  };
+
+  // 1) store master data + sales (upsert; stores missing from the sheet are left untouched)
+  chunked(
+    clean.map((s) => [
+      s.code, s.name, str(s.region, 80), str(s.city, 80), str(s.area_manager, 120), str(s.rom, 120), num(s.working_hours),
+      num(s.ads) ?? 0, num(s.atc) ?? 0, str(s.size_tier, 10), num(s.floors), num(s.toilets), str(s.store_type, 10),
+      ...s.budget, Number(s.sort_order) || 0,
+    ]),
+    19,
+    (values) => `INSERT INTO branches (code, name, region, city, area_manager, ops_lead, working_hours, ads, atc, size_tier, floors, toilets,
+        store_type, budget_sm, budget_tl, budget_ba, budget_ca, budget_cl, sort_order) VALUES ${values}
+      ON CONFLICT(code) DO UPDATE SET name = excluded.name, region = excluded.region, city = excluded.city,
+        area_manager = excluded.area_manager, ops_lead = excluded.ops_lead, working_hours = excluded.working_hours,
+        ads = excluded.ads, atc = excluded.atc, size_tier = excluded.size_tier, floors = excluded.floors, toilets = excluded.toilets,
+        store_type = excluded.store_type, budget_sm = excluded.budget_sm, budget_tl = excluded.budget_tl, budget_ba = excluded.budget_ba,
+        budget_ca = excluded.budget_ca, budget_cl = excluded.budget_cl, sort_order = excluded.sort_order, active = 1`,
+  );
+
+  // 2) optimum (labor model) — only rows that changed, each logged as an approved change
+  let optChanged = 0;
+  if (p.update_optimum) {
+    const changed = clean.filter((s) => {
+      const o = prev.get(s.code);
+      return !o || ["sm", "tl", "ba", "ca", "cl"].some((r, k) => o[r] !== s.optimum[k]);
+    });
+    optChanged = changed.length;
+    if (changed.length) {
+      chunked(
+        changed.map((s) => [s.code, ...s.optimum, user.id]),
+        7,
+        (values) => `INSERT INTO optimum (branch_code, sm, tl, ba, ca, cl, updated_by) VALUES ${values}
+          ON CONFLICT(branch_code) DO UPDATE SET sm = excluded.sm, tl = excluded.tl, ba = excluded.ba, ca = excluded.ca, cl = excluded.cl,
+            updated_by = excluded.updated_by, updated_at = datetime('now')`,
+      );
+      chunked(
+        changed.map((s) => {
+          const o = prev.get(s.code) ?? {};
+          return [s.code, ...s.optimum, o.sm ?? null, o.tl ?? null, o.ba ?? null, o.ca ?? null, o.cl ?? null, "Labor sheet import",
+            "approved", user.id, user.id, sqlNow()];
+        }),
+        16,
+        (values) => `INSERT INTO optimum_requests (branch_code, sm, tl, ba, ca, cl, prev_sm, prev_tl, prev_ba, prev_ca, prev_cl, reason,
+            status, requested_by, reviewed_by, reviewed_at) VALUES ${values}`,
+      );
+    }
+  }
+
+  await db.batch(stmts);
+
+  // 3) actual headcount snapshot
+  let uploadId: number | null = null;
+  if (p.save_actual) {
+    let fileKey: string | null = null;
+    if (file && file.size > 0) {
+      if (file.size > 20 * 1024 * 1024) return c.json({ error: "File is larger than 20 MB" }, 400);
+      fileKey = `labor-sheet/${new Date().toISOString().slice(0, 10)}-${randomHex(6)}.xlsx`;
+      await c.env.FILES.put(fileKey, file.stream(), { customMetadata: { originalName: file.name } });
+    }
+    const up = await db
+      .prepare("INSERT INTO headcount_uploads (period_label, file_key, file_name, employees, uploaded_by) VALUES (?, ?, ?, ?, ?) RETURNING id")
+      .bind(label, fileKey, file?.name ?? null, clean.reduce((t, s) => t + s.actual.reduce((a: number, b: number) => a + b, 0), 0), user.id)
+      .first<{ id: number }>();
+    uploadId = up!.id;
+    stmts.length = 0;
+    chunked(
+      clean.map((s) => [uploadId, s.code, ...s.actual, 0]),
+      8,
+      (values) => `INSERT INTO headcount (upload_id, branch_code, sm, tl, ba, ca, cl, other) VALUES ${values}`,
+    );
+    await db.batch(stmts);
+  }
+  await audit(db, user.id, "labor_sheet_import", { stores: clean.length, optChanged, uploadId });
+  return c.json({ ok: true, stores: clean.length, optimum_changed: optChanged, upload_id: uploadId });
 });
 
 const TRANSITIONS: Record<string, { from: string[]; to: string; admin: boolean }> = {

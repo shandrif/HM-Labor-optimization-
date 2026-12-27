@@ -37,6 +37,18 @@ const paths: Record<string, ReactNode> = {
       <path d="M18 14.8c1.7.7 3 2.2 3.5 4.7" />
     </>
   ),
+  plan: (
+    <>
+      <path d="M4.5 19.5v-6M10 19.5V9M15.5 19.5v-9M21 19.5V4.5" />
+      <path d="M3 19.5h19" />
+    </>
+  ),
+  insights: (
+    <>
+      <path d="M4 15.5 9 10l4 4 7-8" />
+      <path d="M15 6h5v5" />
+    </>
+  ),
   search: (
     <>
       <circle cx="11" cy="11" r="6.5" />
