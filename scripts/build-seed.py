@@ -22,6 +22,14 @@ def q(v):
         return repr(v)
     return "'" + " ".join(str(v).split()).replace("'", "''") + "'"
 
+NAME_FIXES = {"ahme abdo": "Ahmed Abdo"}  # workbook typos -> app spelling
+
+def person(v):
+    if v is None or not str(v).strip():
+        return v
+    name = " ".join(str(v).split())
+    return NAME_FIXES.get(name.lower(), name)
+
 def i(v):
     try:
         return int(round(float(v)))
@@ -54,7 +62,7 @@ for r in range(7, 124):
     lines.append(
         "INSERT INTO branches (code, name, region, city, area_manager, ops_lead, working_hours, ads, atc, size_tier, floors, toilets, store_type, "
         "budget_sm, budget_tl, budget_ba, budget_ca, budget_cl) VALUES ("
-        + ", ".join([q(code), q(name), q(val(r, "D")), q(val(r, "E")), q(val(r, "F")), q(val(r, "G")), q(val(r, "H")),
+        + ", ".join([q(code), q(name), q(val(r, "D")), q(val(r, "E")), q(person(val(r, "F"))), q(person(val(r, "G"))), q(val(r, "H")),
                      q(round(float(val(r, "I") or 0), 2)), q(round(float(val(r, "J") or 0), 2)), q(val(r, "M")),
                      q(val(r, "N")), q(val(r, "O")), q(val(r, "P"))] + [str(x) for x in b])
         + ");"

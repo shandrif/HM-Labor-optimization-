@@ -728,6 +728,11 @@ app.put("/settings/sales_bands", adminOnly, async (c) => {
 // ---------- Labor Working Sheet import (admin) ----------
 // Updates store master data and sales, the optimum (labor model) and, optionally,
 // saves the sheet's actual headcount as a new headcount snapshot.
+/** Known misspellings in the workbook → the spelling used in the app. Keys are lower case. */
+const NAME_FIXES: Record<string, string> = {
+  "ahme abdo": "Ahmed Abdo",
+};
+
 type SheetStore = {
   code: string; name: string; region: string | null; city: string | null; area_manager: string | null; rom: string | null;
   working_hours: number | null; ads: number; atc: number; size_tier: string | null; floors: number | null; toilets: number | null;
@@ -748,6 +753,11 @@ app.post("/labor-sheet", adminOnly, async (c) => {
   const stores = Array.isArray(p.stores) ? p.stores : [];
   if (!stores.length || stores.length > 1000) return c.json({ error: "The sheet has no stores to import" }, 400);
   const str = (v: unknown, n: number) => (v == null || v === "" ? null : String(v).replace(/\s+/g, " ").trim().slice(0, n));
+  // manager names as spelled in the app (the workbook has known typos)
+  const person = (v: unknown) => {
+    const name = str(v, 120);
+    return name ? NAME_FIXES[name.toLowerCase()] ?? name : null;
+  };
   const num = (v: unknown) => (v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
   const cnt = (v: unknown) => Math.max(0, Math.min(500, Math.round(Number(v) || 0)));
   const vec = (a: unknown) => (Array.isArray(a) && a.length === 5 ? a.map(cnt) : null);
@@ -779,7 +789,7 @@ app.post("/labor-sheet", adminOnly, async (c) => {
   // 1) store master data + sales (upsert; stores missing from the sheet are left untouched)
   chunked(
     clean.map((s) => [
-      s.code, s.name, str(s.region, 80), str(s.city, 80), str(s.area_manager, 120), str(s.rom, 120), num(s.working_hours),
+      s.code, s.name, str(s.region, 80), str(s.city, 80), person(s.area_manager), person(s.rom), num(s.working_hours),
       num(s.ads) ?? 0, num(s.atc) ?? 0, str(s.size_tier, 10), num(s.floors), num(s.toilets), str(s.store_type, 10),
       ...s.budget, Number(s.sort_order) || 0,
     ]),
